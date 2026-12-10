@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  Alert,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -8,43 +7,160 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import {
+  createGroup as createSharedGroup,
+  Group,
+  joinGroup as joinSharedGroup,
+} from './services/groups';
 
 export default function App() {
-  const [screen, setScreen] = useState<'home' | 'join'>('home');
+  const [screen, setScreen] = useState<'home' | 'join' | 'create'>('home');
   const [joinCode, setJoinCode] = useState('');
+  const [groups, setGroups] = useState<Group[]>([]);
+  const [groupName, setGroupName] = useState('');
+  const [createdGroups, setCreatedGroups] = useState<Group[]>([]);
+  const [createMessage, setCreateMessage] = useState('');
+  const [joinMessage, setJoinMessage] = useState('');
+  const [isCreating, setIsCreating] = useState(false);
+  const [isJoining, setIsJoining] = useState(false);
 
-  const submitJoinCode = () => {
+  const submitJoinCode = async () => {
     const code = joinCode.trim();
 
     if (!code) {
-      Alert.alert('Required', 'Please enter the group code.');
+      setJoinMessage('Please enter the group code.');
       return;
     }
 
-    Alert.alert('Joined', `You joined group: ${code}`);
+    setIsJoining(true);
+    setJoinMessage('');
+    try {
+      const group = await joinSharedGroup(code);
+      setGroups((currentGroups) =>
+        currentGroups.some((currentGroup) => currentGroup.code === group.code)
+          ? currentGroups
+          : [...currentGroups, group]
+      );
+      setJoinMessage(`You joined "${group.name}".`);
+      setJoinCode('');
+    } catch (error) {
+      setJoinMessage(
+        error instanceof Error ? error.message : 'Could not join this group.'
+      );
+    } finally {
+      setIsJoining(false);
+    }
   };
+
+  const createGroup = async () => {
+    const name = groupName.trim();
+
+    if (!name) {
+      setCreateMessage('Please enter a group name.');
+      return;
+    }
+
+    setIsCreating(true);
+    setCreateMessage('');
+    try {
+      const group = await createSharedGroup(name);
+      setCreatedGroups((currentGroups) => [...currentGroups, group]);
+      setGroupName('');
+      setCreateMessage(`Group created. Share this code: ${group.code}`);
+    } catch (error) {
+      setCreateMessage(
+        error instanceof Error ? error.message : 'Could not create the group.'
+      );
+    } finally {
+      setIsCreating(false);
+    }
+  };
+
+  if (screen === 'create') {
+    return (
+      <View style={styles.container}>
+        <Text style={styles.title}>Create Group</Text>
+        <TextInput
+          style={styles.input}
+          placeholder="Enter group name"
+          value={groupName}
+          onChangeText={setGroupName}
+        />
+        <Pressable
+          style={styles.button}
+          onPress={createGroup}
+          disabled={isCreating}
+        >
+          <Text style={styles.buttonText}>
+            {isCreating ? 'Creating...' : 'Create Group'}
+          </Text>
+        </Pressable>
+
+        {createMessage ? (
+          <Text style={styles.subtitle}>{createMessage}</Text>
+        ) : null}
+
+        {createdGroups.length > 0 && (
+          <View style={styles.groupsList}>
+            <Text style={styles.subtitle}>Groups you created:</Text>
+            {createdGroups.map((group) => (
+              <Text key={group.code} style={styles.buttonText}>
+                {group.name} — Code: {group.code}
+              </Text>
+            ))}
+          </View>
+        )}
+
+        <Pressable
+          style={styles.backButton}
+          onPress={() => {
+            setGroupName('');
+            setCreateMessage('');
+            setScreen('home');
+          }}
+        >
+          <Text style={styles.buttonText}>Back</Text>
+        </Pressable>
+      </View>
+    );
+  }
 
   if (screen === 'join') {
     return (
-      <View style={styles.joinContainer}>
-        <Text style={styles.title}>Join a Group</Text>
-        <Text style={styles.subtitle}>Enter the group code below</Text>
+      <View style={styles.container}>
+        <Text style={styles.title}>Join Group</Text>
 
         <TextInput
           style={styles.input}
+          placeholder="Enter group code"
           value={joinCode}
           onChangeText={setJoinCode}
-          placeholder="Enter group code"
-          placeholderTextColor="#94A3B8"
-          autoCapitalize="characters"
-          autoCorrect={false}
-          returnKeyType="done"
-          onSubmitEditing={submitJoinCode}
         />
 
-        <Pressable style={styles.button} onPress={submitJoinCode}>
-          <Text style={styles.buttonText}>Continue</Text>
+        <Pressable
+          style={styles.button}
+          onPress={submitJoinCode}
+          disabled={isJoining}
+        >
+          <Text style={styles.buttonText}>
+            {isJoining ? 'Joining...' : 'Continue'}
+          </Text>
         </Pressable>
+
+        {joinMessage ? (
+          <Text style={styles.subtitle}>{joinMessage}</Text>
+        ) : null}
+
+        {groups.length > 0 && (
+          <View style={styles.groupsList}>
+            <Text style={styles.subtitle}>Groups you joined:</Text>
+            {groups.map((group) => (
+              <Text key={group.code} style={styles.buttonText}>
+                {group.name} — Code: {group.code}
+              </Text>
+            ))}
+          </View>
+        )}
 
         <Pressable
           style={styles.backButton}
@@ -82,7 +198,10 @@ export default function App() {
 
       <Pressable
         style={styles.button}
-        onPress={() => Alert.alert('Create Group', 'Create Group clicked!')}
+        onPress={() => {
+          setCreateMessage('');
+          setScreen('create');
+        }}
       >
         <Text style={styles.buttonText}>Create a Group +</Text>
       </Pressable>
@@ -90,15 +209,26 @@ export default function App() {
       <Pressable style={styles.button} onPress={() => setScreen('join')}>
         <Text style={styles.clickable}>Join a Group</Text>
       </Pressable>
+
+      {createdGroups.length > 0 && (
+        <View style={styles.groupsList}>
+          <Text style={styles.subtitle}>Your created groups:</Text>
+          {createdGroups.map((group) => (
+            <Text key={group.code} style={styles.buttonText}>
+              {group.name} — Code: {group.code}
+            </Text>
+          ))}
+        </View>
+      )}
     </ScrollView>
   );
 }
-
 const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: '#101827',
     padding: 20,
+    paddingTop: 60,
   },
   joinContainer: {
     flex: 1,
@@ -156,6 +286,10 @@ const styles = StyleSheet.create({
     padding: 18,
     borderRadius: 12,
     alignItems: 'center',
+    marginTop: 20,
+  },
+  groupsList: {
+    marginTop: 20,
   },
   buttonText: {
     color: 'white',
