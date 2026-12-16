@@ -47,6 +47,7 @@ async function ensureChannel(): Promise<void> {
   await Notifications.setNotificationChannelAsync(channelId, {
     name: 'Meeting reminders',
     importance: AndroidImportance.DEFAULT,
+    sound: 'default',
   });
 }
 
@@ -83,6 +84,7 @@ async function scheduleNotification(
         hour: 'numeric',
         minute: '2-digit',
       })}.`,
+      sound: 'default',
       data: {
         kind: reminderKind,
         meetingId: meeting.id,

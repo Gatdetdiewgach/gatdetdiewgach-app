@@ -1,16 +1,28 @@
 {
   "expo": {
-    "name": "gatdetdiewgach-app",
+    "name": "Groups Meeting",
     "slug": "gatdetdiewgach-app",
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "icon": "./assets/icon.png",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.gatdetdiewgach.groupsmeeting",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSMicrophoneUsageDescription": "Groups Meeting uses the microphone for group audio and video calls.",
+        "NSCameraUsageDescription": "Groups Meeting uses the camera when you turn on video during a group call."
+      }
     },
     "android": {
       "package": "com.gatdetdiewgach.groupsmeeting",
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.BLUETOOTH_CONNECT"
+      ],
       "adaptiveIcon": {
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
@@ -28,7 +40,19 @@
         {
           "enableRemoteNotifications": false
         }
-      ]
+      ],
+      "@livekit/react-native-expo-plugin",
+      "@config-plugins/react-native-webrtc",
+      "expo-router",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Groups Meeting lets you choose a photo to create an AI-generated video.",
+          "cameraPermission": "Groups Meeting uses the camera when you turn on video during a group call.",
+          "microphonePermission": "Groups Meeting uses the microphone for group audio and video calls."
+        }
+      ],
+      "expo-video"
     ],
     "extra": {
       "eas": {

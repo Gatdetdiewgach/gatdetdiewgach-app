@@ -5,6 +5,7 @@ export type AuthSession = {
   refreshToken: string;
   userId: string;
   email: string;
+  displayName: string;
   expiresAt: number;
 };
 
@@ -86,6 +87,9 @@ function readSession(result: unknown): AuthSession | null {
     throw new Error('Supabase returned incomplete account details.');
   }
 
+  const userMetadata = isRecord(result.user.user_metadata)
+    ? result.user.user_metadata
+    : {};
   const expiresAt =
     typeof result.expires_at === 'number' &&
     Number.isFinite(result.expires_at) &&
@@ -104,6 +108,10 @@ function readSession(result: unknown): AuthSession | null {
     refreshToken: result.refresh_token,
     userId: result.user.id,
     email: result.user.email,
+    displayName:
+      typeof userMetadata.full_name === 'string'
+        ? userMetadata.full_name
+        : '',
     expiresAt,
   };
 }

@@ -16,6 +16,48 @@
    email service has strict sending limits.
 5. Restart Expo, create an account, and sign in.
 
+## Online status, chat sounds, and group calls
+
+1. Run the updated `supabase/schema.sql` in the Supabase SQL Editor. It adds
+   private Realtime access for group members. In Supabase, open **Realtime
+   Settings** and disable **Allow public access** so the app's private
+   presence channels are enforced.
+2. In your LiveKit Cloud project, copy its server URL, API key, and API secret.
+   In Supabase **Project Settings → Edge Functions → Secrets**, add them as
+   `LIVEKIT_URL`, `LIVEKIT_API_KEY`, and `LIVEKIT_API_SECRET`. Never put the
+   LiveKit API secret in the app or source control.
+3. Install the Supabase CLI, run `npx supabase login`, then from the project
+   root run `npx supabase link --project-ref trcvxipimpljudzmmhrm` and
+   `npx supabase functions deploy livekit-token`.
+4. Build and install a new native app. LiveKit audio and video calls do not
+   work in Expo Go or in older APKs; native modules require a new EAS build.
+
+Online status, group-call invitations, and chat sound alerts are available
+while the app is open. Chat and incoming-call sounds require notification
+permission on the device. Meeting reminders use the default notification sound.
+Background chat push notifications and incoming-call alerts are not configured.
+During a call, each participant can turn their camera on or off; camera
+permission is requested when the camera is enabled.
+
+## AI video creation
+
+1. In Supabase SQL Editor, run the latest [`supabase/schema.sql`](./supabase/schema.sql)
+   to create the private AI video job table and reservation function.
+2. Create a Runway Dev project and add credits. The current Gen-4 Turbo price is
+   listed at about $0.05 per second; the app generates five-second clips and
+   limits each account to three requests per 24 hours.
+3. Add `RUNWAYML_API_SECRET` in Supabase **Project Settings → Edge Functions →
+   Secrets**. Never put this API key in the mobile app or source control.
+4. Deploy the server function with
+   `npx supabase functions deploy runway-video`.
+5. Build and install a new native app to include the image picker and video
+   playback modules.
+
+The app sends the selected photo and prompt to Runway for processing. Users
+must confirm they have permission to use everyone identifiable in the photo.
+Generated clips are labeled as AI-generated in the app, and the creator screen
+links to Runway as required by its API terms.
+
 ## Install on Android
 
 The `preview` profile in [`eas.json`](./eas.json) creates an installable APK.
@@ -53,6 +95,9 @@ role in the SQL Editor.
   Android or iOS. Reminders are saved only on that phone; other group members
   need to set their own reminders. Notification permission is requested only
   when you choose to set one.
+- See other signed-in group members who are online and join a shared group
+  audio room from the mobile app.
+- Enable audible chat-message alerts while the app is open.
 
 Group records are accessed through authenticated database functions. App
 clients cannot read the database tables directly.

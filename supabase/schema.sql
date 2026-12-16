@@ -39,17 +39,118 @@ create table if not exists public.group_messages (
   created_at timestamptz not null default now()
 );
 
+create table if not exists public.ai_video_jobs (
+  id uuid primary key default pg_catalog.gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  provider_task_id text unique,
+  consent_confirmed boolean not null default false check (consent_confirmed),
+  status text not null default 'submitting'
+    check (status in ('submitting', 'queued', 'running', 'succeeded', 'failed')),
+  output_url text,
+  created_at timestamptz not null default now()
+);
+
 create index if not exists group_messages_group_created_at_idx
   on public.group_messages (group_id, created_at desc, id desc);
+create index if not exists ai_video_jobs_user_created_at_idx
+  on public.ai_video_jobs (user_id, created_at desc);
 
 alter table public.groups enable row level security;
 alter table public.group_members enable row level security;
 alter table public.group_meetings enable row level security;
 alter table public.group_messages enable row level security;
+alter table public.ai_video_jobs enable row level security;
 revoke all on table public.groups from public, anon, authenticated;
 revoke all on table public.group_members from public, anon, authenticated;
 revoke all on table public.group_meetings from public, anon, authenticated;
 revoke all on table public.group_messages from public, anon, authenticated;
+revoke all on table public.ai_video_jobs from public, anon, authenticated;
+grant select, insert, update on table public.ai_video_jobs to service_role;
+
+create or replace function public.reserve_ai_video_generation(p_user_id uuid)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  reserved_job_id uuid;
+begin
+  perform 1
+  from auth.users
+  where id = p_user_id
+  for update;
+
+  if not found then
+    return null;
+  end if;
+
+  if (
+    select pg_catalog.count(*)
+    from public.ai_video_jobs
+    where user_id = p_user_id
+      and created_at >= pg_catalog.now() - interval '24 hours'
+      and (provider_task_id is not null or status = 'submitting')
+  ) >= 3 then
+    return null;
+  end if;
+
+  insert into public.ai_video_jobs (user_id, consent_confirmed)
+  values (p_user_id, true)
+  returning id into reserved_job_id;
+
+  return reserved_job_id;
+end;
+$$;
+
+revoke all on function public.reserve_ai_video_generation(uuid)
+  from public, anon, authenticated;
+grant execute on function public.reserve_ai_video_generation(uuid)
+  to service_role;
+
+create or replace function public.is_group_realtime_member()
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select auth.uid() is not null
+    and exists (
+      select 1
+      from public.group_members as membership
+      join public.groups as group_row
+        on group_row.id = membership.group_id
+      where membership.user_id = auth.uid()
+        and realtime.topic() = 'group-presence:' || group_row.code
+    );
+$$;
+
+revoke all on function public.is_group_realtime_member()
+  from public, anon, authenticated;
+grant execute on function public.is_group_realtime_member() to authenticated;
+
+drop policy if exists "Group members can receive private group realtime"
+  on realtime.messages;
+create policy "Group members can receive private group realtime"
+  on realtime.messages
+  for select
+  to authenticated
+  using (
+    extension in ('presence', 'broadcast')
+    and public.is_group_realtime_member()
+  );
+
+drop policy if exists "Group members can publish private group realtime"
+  on realtime.messages;
+create policy "Group members can publish private group realtime"
+  on realtime.messages
+  for insert
+  to authenticated
+  with check (
+    extension in ('presence', 'broadcast')
+    and public.is_group_realtime_member()
+  );
 
 drop function if exists public.create_group(text);
 drop function if exists public.create_group(text, text);
@@ -239,7 +340,7 @@ begin
   where membership.group_id = group_row.id
     and membership.user_id = current_user_id
     and membership.role = 'member'
-    and group_row.code = pg_catalog.upper(btrim(code));
+    and group_row.code = pg_catalog.upper(btrim($1));
 
   get diagnostics removed_count = row_count;
   if removed_count = 0 then
@@ -266,7 +367,7 @@ begin
   end if;
 
   delete from public.groups as group_row
-  where group_row.code = pg_catalog.upper(btrim(code))
+  where group_row.code = pg_catalog.upper(btrim($1))
     and group_row.owner_id = current_user_id;
 
   get diagnostics deleted_count = row_count;
@@ -561,7 +662,7 @@ begin
       coalesce(
         nullif(
           pg_catalog.left(
-            pg_catalog.btrim(user_row.raw_user_meta_data ->> 'display_name'),
+            pg_catalog.btrim(user_row.raw_user_meta_data ->> 'full_name'),
             80
           ),
           ''
@@ -623,7 +724,7 @@ begin
   select coalesce(
     nullif(
       pg_catalog.left(
-        pg_catalog.btrim(user_row.raw_user_meta_data ->> 'display_name'),
+        pg_catalog.btrim(user_row.raw_user_meta_data ->> 'full_name'),
         80
       ),
       ''

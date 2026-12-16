@@ -1,8 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Pressable,
   Share,
   ScrollView,
+  Image,
+  BackHandler,
   StyleSheet,
   Text,
   TextInput,
@@ -10,7 +13,8 @@ import {
   View,
   AppState,
   type ScrollViewInstance,
-} from 'react-native';
+  Alert,
+} from 'react-native';{Alert}
 import {
   getUserProfile,
   refreshSession,
@@ -39,6 +43,23 @@ import type {
   GroupMeeting,
 } from './services/groups';
 import {
+  getChatSoundPermission,
+  notifyIncomingChatMessage,
+  notifyIncomingGroupCall,
+  requestChatSoundPermission,
+} from './services/chatNotifications';
+import {
+  subscribeToGroupRealtime,
+  type GroupCallAnnouncement,
+  type OnlineGroupMember,
+} from './services/groupRealtime';
+import {
+  getGroupCallCredentials,
+  type GroupCallCredentials,
+} from './services/livekit';
+import GroupCall from './components/GroupCall';
+import AIVideoCreator from './components/AIVideoCreator';
+import {
   cancelAllMeetingReminders,
   cancelGroupMeetingReminders,
   cancelMeetingReminder,
@@ -58,16 +79,39 @@ type Screen =
   | 'create'
   | 'meetings'
   | 'chat'
-  | 'profile';
+  | 'profile'
+  | 'ai-video'
+  | 'video-call'
+  | 'audio-call'
+  | 'delete-message or edit-message';
 type AuthMode = 'sign-in' | 'sign-up';
 type GroupManageAction = { code: string; action: 'leave' | 'delete' };
-
+type ActiveGroupCall = { group: Group; credentials: GroupCallCredentials };
+type GroupRealtimeConnection = Awaited<
+  ReturnType<typeof subscribeToGroupRealtime>
+>;
 export default function App() {
   const [screen, setScreen] = useState<Screen>('auth');
   const [authMode, setAuthMode] = useState<AuthMode>('sign-in');
   const [session, setSession] = useState<AuthSession | null>(null);
+  const [hasContinuedFromWelcome, setHasContinuedFromWelcome] =
+    useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [isPasswordVisible, setIsPasswordVisible] = useState(false);
+useEffect(() => {
+  const subscription = BackHandler.addEventListener(
+    'hardwareBackPress',
+    () => {
+      if (screen !== 'home' && screen !== 'auth') {
+        setScreen('home');
+        return true;
+      }
+      return false;
+    }
+  );
+  return () => subscription.remove();
+}, [screen]);
   const [authMessage, setAuthMessage] = useState('');
   const [profileName, setProfileName] = useState('');
   const [profileMessage, setProfileMessage] = useState('');
@@ -80,11 +124,49 @@ export default function App() {
   const [meetingGroup, setMeetingGroup] = useState<Group | null>(null);
   const [chatGroup, setChatGroup] = useState<Group | null>(null);
   const [chatMessages, setChatMessages] = useState<GroupMessage[]>([]);
+const confirmDeleteMessage = (messageId: string | number) => {
+  Alert.alert('Delete message', 'Delete this message?)', [
+    { text: 'Cancel', style: 'cancel' },
+    {
+      text: 'Delete',
+      style: 'destructive',
+      onPress: () =>
+        setChatMessages((current) =>
+          current.filter((m) => m.id !== messageId)
+        ),
+    },
+  ]);
+};
+
+
+
+
+
+
+
   const [chatDraft, setChatDraft] = useState('');
   const [chatError, setChatError] = useState('');
   const [isLoadingChat, setIsLoadingChat] = useState(false);
   const [isSendingChat, setIsSendingChat] = useState(false);
   const chatScrollRef = useRef<ScrollViewInstance | null>(null);
+  const groupRealtimeConnections = useRef(
+    new Map<string, GroupRealtimeConnection>()
+  );
+  const activeCallRef = useRef(false);
+  const chatSoundsEnabledRef = useRef(false);
+  const [onlineMembersByGroup, setOnlineMembersByGroup] = useState<
+    Record<string, OnlineGroupMember[]>
+  >({});
+  const [groupRealtimeErrors, setGroupRealtimeErrors] = useState<
+    Record<string, string>
+  >({});
+  const [incomingCall, setIncomingCall] =
+    useState<GroupCallAnnouncement | null>(null);
+  const [activeCall, setActiveCall] = useState<ActiveGroupCall | null>(null);
+  const [isStartingGroupCall, setIsStartingGroupCall] = useState(false);
+  const [callError, setCallError] = useState('');
+  const [chatSoundsEnabled, setChatSoundsEnabled] = useState(false);
+  const [chatSoundMessage, setChatSoundMessage] = useState('');
   const [meetings, setMeetings] = useState<GroupMeeting[]>([]);
   const [meetingTitle, setMeetingTitle] = useState('');
   const [meetingDate, setMeetingDate] = useState('');
@@ -120,6 +202,125 @@ export default function App() {
   const [isJoining, setIsJoining] = useState(false);
   const [isRestoringSession, setIsRestoringSession] = useState(true);
   const chatAccessToken = session?.accessToken;
+
+  useEffect(() => {
+    activeCallRef.current = activeCall !== null;
+  }, [activeCall]);
+
+  useEffect(() => {
+    chatSoundsEnabledRef.current = chatSoundsEnabled;
+  }, [chatSoundsEnabled]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') {
+      return;
+    }
+
+    const subscription = BackHandler.addEventListener(
+      'hardwareBackPress',
+      () => {
+        if (activeCall) {
+          setActiveCall(null);
+          return true;
+        }
+
+        if (!session) {
+          if (hasContinuedFromWelcome) {
+            setHasContinuedFromWelcome(false);
+            return true;
+          }
+          return false;
+        }
+
+        if (screen === 'ai-video' || screen === 'profile') {
+          setScreen('home');
+          return true;
+        }
+
+        if (screen === 'create') {
+          setGroupName('');
+          setCreateMessage('');
+          setScreen('home');
+          return true;
+        }
+
+        if (screen === 'join') {
+          setJoinCode('');
+          setJoinMessage('');
+          setScreen('home');
+          return true;
+        }
+
+        if (screen === 'chat') {
+          setChatGroup(null);
+          setChatMessages([]);
+          setChatDraft('');
+          setChatError('');
+          setScreen('home');
+          return true;
+        }
+
+        if (screen === 'meetings') {
+          if (meetingCancelId) {
+            setMeetingCancelId(null);
+            setMeetingCancelError('');
+            return true;
+          }
+          if (editingMeetingId) {
+            setEditingMeetingId(null);
+            setMeetingTitle('');
+            setMeetingDate('');
+            setMeetingTime('');
+            setMeetingLocation('');
+            setMeetingDetails('');
+            setMeetingError('');
+            setMeetingMessage('');
+            return true;
+          }
+          setMeetingGroup(null);
+          setMeetings([]);
+          setMeetingError('');
+          setMeetingMessage('');
+          setMeetingReminderMessage('');
+          setMeetingReminderIds([]);
+          setMeetingCancelId(null);
+          setMeetingCancelError('');
+          setScreen('home');
+          return true;
+        }
+
+        if (screen === 'home') {
+          if (groupManageAction) {
+            setGroupManageAction(null);
+            setGroupManageError('');
+            return true;
+          }
+          if (incomingCall) {
+            setIncomingCall(null);
+            return true;
+          }
+          if (selectedCategory !== 'all') {
+            setSelectedCategory('all');
+            return true;
+          }
+        }
+
+        return false;
+      }
+    );
+
+    return () => subscription.remove();
+  }, [
+    activeCall,
+    editingMeetingId,
+    groupManageAction,
+    hasContinuedFromWelcome,
+    incomingCall,
+    meetingCancelId,
+    screen,
+    selectedCategory,
+    session,
+  ]);
 
   useEffect(() => {
     let isActive = true;
@@ -237,6 +438,138 @@ export default function App() {
   }, [session]);
 
   useEffect(() => {
+    if (!session || groups.length === 0) {
+      return;
+    }
+
+    let isActive = true;
+    const currentConnections = groupRealtimeConnections.current;
+    const connections = new Map<string, GroupRealtimeConnection>();
+
+    for (const group of groups) {
+      void subscribeToGroupRealtime({
+        groupCode: group.code,
+        accessToken: session.accessToken,
+        userId: session.userId,
+        displayName: session.displayName.trim() || 'Group member',
+        onOnlineMembers: (members) => {
+          if (!isActive) {
+            return;
+          }
+          setOnlineMembersByGroup((currentMembers) => ({
+            ...currentMembers,
+            [group.code]: members,
+          }));
+          setGroupRealtimeErrors((currentErrors) => {
+            const remainingErrors = { ...currentErrors };
+            delete remainingErrors[group.code];
+            return remainingErrors;
+          });
+        },
+        onCallStarted: (announcement) => {
+          if (isActive && !activeCallRef.current) {
+            setIncomingCall(announcement);
+            if (Platform.OS !== 'web') {
+              void notifyIncomingGroupCall(
+                group.name,
+                announcement.callerName
+              ).catch((error: unknown) => {
+                setChatSoundMessage(
+                  error instanceof Error
+                    ? `Could not play the call alert: ${error.message}`
+                    : 'Could not play the call alert.'
+                );
+              });
+            }
+          }
+        },
+        onChatMessage: (announcement) => {
+          if (isActive && chatSoundsEnabledRef.current) {
+            void notifyIncomingChatMessage(
+              group.name,
+              announcement.senderName,
+              announcement.body
+            ).catch((error: unknown) => {
+              setChatSoundMessage(
+                error instanceof Error
+                  ? `Could not play the message alert: ${error.message}`
+                  : 'Could not play the message alert.'
+              );
+            });
+          }
+        },
+      })
+        .then((connection) => {
+          if (!isActive) {
+            connection.unsubscribe();
+            return;
+          }
+          connections.set(group.code, connection);
+          currentConnections.set(group.code, connection);
+          setGroupRealtimeErrors((currentErrors) => {
+            const remainingErrors = { ...currentErrors };
+            delete remainingErrors[group.code];
+            return remainingErrors;
+          });
+        })
+        .catch((error: unknown) => {
+          if (!isActive) {
+            return;
+          }
+          setOnlineMembersByGroup((currentMembers) => {
+            const remainingMembers = { ...currentMembers };
+            delete remainingMembers[group.code];
+            return remainingMembers;
+          });
+          setGroupRealtimeErrors((currentErrors) => ({
+            ...currentErrors,
+            [group.code]:
+              error instanceof Error
+                ? error.message
+                : 'Could not connect to group presence.',
+          }));
+        });
+    }
+
+    return () => {
+      isActive = false;
+      for (const [groupCode, connection] of connections) {
+        connection.unsubscribe();
+        if (currentConnections.get(groupCode) === connection) {
+          currentConnections.delete(groupCode);
+        }
+      }
+    };
+  }, [groups, session]);
+
+  useEffect(() => {
+    if (!session || Platform.OS === 'web') {
+      return;
+    }
+
+    let isActive = true;
+    void getChatSoundPermission()
+      .then((isEnabled) => {
+        if (isActive) {
+          setChatSoundsEnabled(isEnabled);
+        }
+      })
+      .catch((error: unknown) => {
+        if (isActive) {
+          setChatSoundMessage(
+            error instanceof Error
+              ? `Could not check notification permission: ${error.message}`
+              : 'Could not check notification permission.'
+          );
+        }
+      });
+
+    return () => {
+      isActive = false;
+    };
+  }, [session]);
+
+  useEffect(() => {
     if (screen !== 'chat' || !chatGroup || !chatAccessToken) {
       return;
     }
@@ -304,6 +637,7 @@ export default function App() {
     setSession(newSession);
     setGroups(savedGroups);
     setPassword('');
+    setIsPasswordVisible(false);
     setAuthMessage(
       isPersistent
         ? ''
@@ -361,6 +695,10 @@ export default function App() {
       setChatGroup(null);
       setChatMessages([]);
       setChatDraft('');
+      setActiveCall(null);
+      setIncomingCall(null);
+      setOnlineMembersByGroup({});
+      setChatSoundsEnabled(false);
       setMeetingReminderIds([]);
       setGroupManageAction(null);
       setGroupManageError('');
@@ -425,6 +763,23 @@ export default function App() {
             Date.parse(first.createdAt) - Date.parse(second.createdAt)
         );
       });
+      const realtimeConnection = groupRealtimeConnections.current.get(
+        chatGroup.code
+      );
+      if (realtimeConnection) {
+        try {
+          await realtimeConnection.announceChatMessage({
+            senderName: session.displayName.trim() || 'Group member',
+            body: sentMessage.body,
+          });
+        } catch (error) {
+          setChatError(
+            error instanceof Error
+              ? `Message sent, but group alerts failed: ${error.message}`
+              : 'Message sent, but group alerts failed.'
+          );
+        }
+      }
       setChatDraft('');
     } catch (error) {
       setChatError(
@@ -489,6 +844,11 @@ export default function App() {
     try {
       const profile = await updateUserProfile(session.accessToken, name);
       setProfileName(profile.displayName);
+      setSession((currentSession) =>
+        currentSession
+          ? { ...currentSession, displayName: profile.displayName }
+          : currentSession
+      );
       setProfileMessage('Profile saved.');
     } catch (error) {
       setProfileMessage(
@@ -496,6 +856,67 @@ export default function App() {
       );
     } finally {
       setIsSavingProfile(false);
+    }
+  };
+
+  const enableChatSounds = async () => {
+    setChatSoundMessage('');
+    try {
+      const granted = await requestChatSoundPermission();
+      setChatSoundsEnabled(granted);
+      setChatSoundMessage(
+        granted
+          ? 'Sound alerts for group messages and incoming calls are enabled while the app is open.'
+          : 'Allow notifications in your phone settings to enable message and call sounds.'
+      );
+    } catch (error) {
+      setChatSoundMessage(
+        error instanceof Error
+          ? error.message
+          : 'Could not enable chat sound notifications.'
+      );
+    }
+  };
+
+  const enterGroupCall = async (
+    group: Group,
+    announceToGroup: boolean
+  ): Promise<void> => {
+    if (!session) {
+      setScreen('auth');
+      return;
+    }
+    if (Platform.OS === 'web') {
+      setCallError(
+        'Group video calls are available in the iOS and Android apps.'
+      );
+      return;
+    }
+
+    setIsStartingGroupCall(true);
+    setCallError('');
+    try {
+      const credentials = await getGroupCallCredentials(
+        session.accessToken,
+        group.code
+      );
+      if (announceToGroup) {
+        const connection = groupRealtimeConnections.current.get(group.code);
+        if (!connection) {
+          throw new Error(
+            'Group online status is not connected. Reopen the app and try again.'
+          );
+        }
+        await connection.announceCall();
+      }
+      setIncomingCall(null);
+      setActiveCall({ group, credentials });
+    } catch (error) {
+      setCallError(
+        error instanceof Error ? error.message : 'Could not join this call.'
+      );
+    } finally {
+      setIsStartingGroupCall(false);
     }
   };
 
@@ -890,15 +1311,86 @@ export default function App() {
     }
   };
 
-  if (!session) {
-    if (isRestoringSession) {
-      return (
-        <View style={styles.container}>
-          <Text style={styles.title}>Checking saved sign-in...</Text>
-        </View>
-      );
-    }
+  if (isRestoringSession) {
+    return (
+      <View style={styles.loadingScreen}>
+        <Image
+          source={require('./assets/icon.png')}
+          style={styles.loadingLogo}
+          accessibilityLabel="Groups Meeting logo"
+        />
+        <Text style={styles.loadingTitle}>Groups Meeting</Text>
+        <ActivityIndicator
+          size="large"
+          color="#93C5FD"
+          style={styles.loadingIndicator}
+        />
+        <Text style={styles.loadingMessage}>Loading your account and groups...</Text>
+      </View>
+    );
+  }
 
+  if (!hasContinuedFromWelcome) {
+    return (
+      <ScrollView
+        style={styles.container}
+        contentContainerStyle={styles.welcomeContent}
+      >
+        <View style={styles.welcomeHeader}>
+          <Image
+            source={require('./assets/profile-photo.jpg')}
+            style={styles.profilePhoto}
+            accessibilityLabel="Your profile photo"
+          />
+          <Text style={styles.title}>Welcome to Groups Meeting</Text>
+        </View>
+        <Text style={styles.subtitle}>
+          Bring your church or university community together to connect, share,
+          and grow.
+        </Text>
+
+        <Text style={styles.sectionTitle}>What you can do</Text>
+        <Text style={styles.welcomeItem}>
+          • Create a church or university group, or join one with its group code.
+        </Text>
+        <Text style={styles.welcomeItem}>
+          • Chat with the members of your groups.
+        </Text>
+        <Text style={styles.welcomeItem}>
+          • Plan group meetings, share the details, and set a reminder.
+        </Text>
+        <Text style={styles.welcomeItem}>
+          • See who is online and join group audio or video calls.
+        </Text>
+        <Text style={styles.welcomeItem}>
+          • Create AI-generated videos from a photo when video generation is configured.
+        </Text>
+
+        <Text style={styles.sectionTitle}>Getting started</Text>
+        <Text style={styles.welcomeItem}>
+          1. Sign in or create your account.
+        </Text>
+        <Text style={styles.welcomeItem}>
+          2. Create a group and share its code, or enter a code to join a group.
+        </Text>
+        <Text style={styles.welcomeItem}>
+          3. Open a group’s chat or meetings to start connecting.
+        </Text>
+
+        <Pressable
+          style={[styles.button, styles.welcomeButton]}
+          onPress={() => setHasContinuedFromWelcome(true)}
+          accessibilityRole="button"
+        >
+          <Text style={styles.buttonText}>
+            {session ? 'Continue to your groups' : 'Continue to sign in'}
+          </Text>
+        </Pressable>
+      </ScrollView>
+    );
+  }
+
+  if (!session) {
     return (
       <ScrollView
         style={styles.container}
@@ -920,15 +1412,32 @@ export default function App() {
           autoCapitalize="none"
           autoCorrect={false}
         />
-        <TextInput
-          style={styles.input}
-          placeholder="Password"
-          value={password}
-          onChangeText={setPassword}
-          secureTextEntry
-          autoCapitalize="none"
-          autoCorrect={false}
-        />
+        <View style={styles.passwordInputContainer}>
+          <TextInput
+            style={[styles.input, styles.passwordInput]}
+            placeholder="Password"
+            value={password}
+            onChangeText={setPassword}
+            secureTextEntry={!isPasswordVisible}
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+          <Pressable
+            style={styles.passwordVisibilityButton}
+            onPress={() => setIsPasswordVisible((visible) => !visible)}
+            accessibilityRole="button"
+            accessibilityLabel={
+              isPasswordVisible ? 'Hide password' : 'Show password'
+            }
+            accessibilityState={{ selected: isPasswordVisible }}
+            hitSlop={10}
+          >
+            <View style={styles.eyeIcon}>
+              <View style={styles.eyePupil} />
+              {!isPasswordVisible ? <View style={styles.eyeSlash} /> : null}
+            </View>
+          </Pressable>
+        </View>
 
         <Pressable
           style={styles.button}
@@ -954,6 +1463,7 @@ export default function App() {
             setAuthMode((currentMode) =>
               currentMode === 'sign-in' ? 'sign-up' : 'sign-in'
             );
+            setIsPasswordVisible(false);
             setAuthMessage('');
           }}
           disabled={isAuthenticating}
@@ -965,6 +1475,27 @@ export default function App() {
           </Text>
         </Pressable>
       </ScrollView>
+    );
+  }
+
+  if (activeCall) {
+    return (
+      <GroupCall
+        groupName={activeCall.group.name}
+        credentials={activeCall.credentials}
+        accessToken={session.accessToken}
+        groupCode={activeCall.group.code}
+        onLeave={() => setActiveCall(null)}
+      />
+    );
+  }
+
+  if (screen === 'ai-video') {
+    return (
+      <AIVideoCreator
+        accessToken={session.accessToken}
+        onClose={() => setScreen('home')}
+      />
     );
   }
 
@@ -1486,9 +2017,31 @@ export default function App() {
         <Text style={styles.buttonText}>Join a Group</Text>
       </Pressable>
 
+      <Pressable
+        style={styles.button}
+        onPress={() => setScreen('ai-video')}
+        accessibilityRole="button"
+      >
+        <Text style={styles.buttonText}>Create an AI Video</Text>
+      </Pressable>
+
       <Pressable style={styles.backButton} onPress={openProfile}>
         <Text style={styles.buttonText}>Your Profile</Text>
       </Pressable>
+
+      {Platform.OS !== 'web' && (
+        <Pressable style={styles.backButton} onPress={enableChatSounds}>
+          <Text style={styles.buttonText}>
+            {chatSoundsEnabled
+              ? 'Notification sounds are on'
+              : 'Enable notification sounds'}
+          </Text>
+        </Pressable>
+      )}
+      {chatSoundMessage ? (
+        <Text style={styles.subtitle}>{chatSoundMessage}</Text>
+      ) : null}
+      {callError ? <Text style={styles.subtitle}>{callError}</Text> : null}
 
       {selectedCategory !== 'all' && (
         <Pressable
@@ -1562,6 +2115,68 @@ export default function App() {
                     </Text>
                   </Pressable>
                 </View>
+                <Text style={styles.description}>
+                  {onlineMembersByGroup[group.code]?.length
+                    ? `Online now: ${onlineMembersByGroup[group.code]
+                        .map((member) => member.displayName)
+                        .join(', ')}`
+                    : groupRealtimeErrors[group.code]
+                      ? 'Online status is unavailable.'
+                      : 'No other members are online.'}
+                </Text>
+                {groupRealtimeErrors[group.code] ? (
+                  <Text style={styles.subtitle}>
+                    {groupRealtimeErrors[group.code]}
+                  </Text>
+                ) : null}
+                <Pressable
+                  style={[
+                    styles.manageButton,
+                    styles.groupCallButton,
+                    (Platform.OS === 'web' ||
+                      isStartingGroupCall ||
+                      !onlineMembersByGroup[group.code]?.length) &&
+                      styles.buttonDisabled,
+                  ]}
+                  onPress={() => void enterGroupCall(group, true)}
+                  disabled={
+                    Platform.OS === 'web' ||
+                    isStartingGroupCall ||
+                    !onlineMembersByGroup[group.code]?.length
+                  }
+                  accessibilityRole="button"
+                  accessibilityLabel={`Start a group call with online members of ${group.name}`}
+                >
+                  <Text style={styles.buttonText}>
+                    {isStartingGroupCall
+                      ? 'Starting call...'
+                      : `Start group call (${onlineMembersByGroup[group.code]?.length ?? 0} online)`}
+                  </Text>
+                </Pressable>
+                {incomingCall?.groupCode === group.code ? (
+                  <View style={styles.confirmBox}>
+                    <Text style={styles.subtitle}>
+                      {incomingCall.callerName} started a group call.
+                    </Text>
+                    <View style={styles.groupActions}>
+                      <Pressable
+                        style={styles.manageButton}
+                        onPress={() => setIncomingCall(null)}
+                      >
+                        <Text style={styles.buttonText}>Dismiss</Text>
+                      </Pressable>
+                      <Pressable
+                        style={styles.button}
+                        onPress={() => void enterGroupCall(group, false)}
+                        disabled={isStartingGroupCall}
+                      >
+                        <Text style={styles.buttonText}>
+                          {isStartingGroupCall ? 'Joining...' : 'Join call'}
+                        </Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                ) : null}
                 {groupManageAction?.code === group.code && (
                   <View style={styles.confirmBox}>
                     <Text style={styles.subtitle}>
@@ -1622,11 +2237,63 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
+  loadingScreen: {
+    flex: 1,
+    backgroundColor: '#101827',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 28,
+  },
+  loadingLogo: {
+    width: 104,
+    height: 104,
+    borderRadius: 24,
+  },
+  loadingTitle: {
+    color: 'white',
+    fontSize: 26,
+    fontWeight: 'bold',
+    marginTop: 20,
+  },
+  loadingIndicator: {
+    marginTop: 28,
+  },
+  loadingMessage: {
+    color: '#AAB5C5',
+    fontSize: 15,
+    marginTop: 14,
+    textAlign: 'center',
+  },
   container: {
     flex: 1,
     backgroundColor: '#101827',
     padding: 20,
     paddingTop: 60,
+  },
+  welcomeContent: {
+    flexGrow: 1,
+    paddingBottom: 36,
+  },
+  welcomeHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+  },
+  profilePhoto: {
+    width: 58,
+    height: 58,
+    borderRadius: 29,
+    borderWidth: 2,
+    borderColor: '#93C5FD',
+  },
+  welcomeItem: {
+    color: '#E2E8F0',
+    fontSize: 16,
+    lineHeight: 24,
+    marginTop: 12,
+  },
+  welcomeButton: {
+    marginTop: 28,
   },
   title: {
     color: 'white',
@@ -1780,6 +2447,10 @@ const styles = StyleSheet.create({
     gap: 12,
     marginTop: 12,
   },
+  groupCallButton: {
+    alignSelf: 'flex-start',
+    marginTop: 12,
+  },
   shareButton: {
     backgroundColor: '#334155',
     paddingVertical: 10,
@@ -1817,5 +2488,42 @@ const styles = StyleSheet.create({
     paddingHorizontal: 15,
     marginTop: 30,
     marginBottom: 15,
+  },
+  passwordInputContainer: {
+    position: 'relative',
+  },
+  passwordInput: {
+    paddingRight: 58,
+  },
+  passwordVisibilityButton: {
+    position: 'absolute',
+    right: 16,
+    top: 30,
+    height: 55,
+    width: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  eyeIcon: {
+    width: 22,
+    height: 14,
+    borderWidth: 2,
+    borderColor: '#CBD5E1',
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  eyePupil: {
+    width: 5,
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: '#CBD5E1',
+  },
+  eyeSlash: {
+    position: 'absolute',
+    width: 25,
+    height: 2,
+    backgroundColor: '#CBD5E1',
+    transform: [{ rotate: '-35deg' }],
   },
 });
